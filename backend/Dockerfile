@@ -1,11 +1,7 @@
-FROM python:3.13-slim
+FROM python:3.13-alpine
 
 ENV TZ=Asia/Jerusalem
-
-RUN apt-get update && apt-get install -y tzdata && \
-    ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone && \
-    pip install uv && \
-    rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache tzdata && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone && pip install --no-cache-dir uv
 
 WORKDIR /app
 
