@@ -12,8 +12,11 @@ WORKDIR /app
 COPY requirements.txt /app/requirements.txt
 
 RUN uv pip install --system --upgrade pip && \
-    uv pip install --system --no-cache-dir feedparser requests google-genai google-api-core python-dotenv
+    uv pip install --system --no-cache-dir -r requirements.txt
 
 COPY . /app
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["python3", "worker-healthcheck.py"]
 
 CMD [ "sh", "-c", "python3 database.py & python3 worker.py"]

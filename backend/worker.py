@@ -3,11 +3,14 @@ import re
 import os
 import json
 import time
+import signal
 import feedparser
 import asyncio
+import requests
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from google import genai
+from google.genai import types
 from google.api_core import exceptions
 from dotenv import load_dotenv
 from database import insert_daily_score, insert_headlines
@@ -16,11 +19,15 @@ load_dotenv()
 
 # ─── Configure Gemini ────────────────────────────────────────────────────────
 GEMINI_KEY = os.getenv("GEMINI_API_KEY", "")
-client = genai.Client(api_key=GEMINI_KEY) if GEMINI_KEY else None
+# The SDK timeout is expressed in milliseconds.
+http_options = types.HttpOptions(timeout=30_000)
+client = genai.Client(api_key=GEMINI_KEY, http_options=http_options) if GEMINI_KEY else None
 
 # ─── Cache ───────────────────────────────────────────────────────────────────
 CACHE_FILE = Path(__file__).parent / "mood_cache.json"
+HEARTBEAT_FILE = Path("/tmp/worker_heartbeat")
 UPDATE_INTERVAL = 10 * 60  # 10 minutes
+RSS_TIMEOUT_SECONDS = 15
 CUTOFF_DAYS = 2  # Only consider news from the last 2 days
 LLM = "gemini-3.5-flash-lite"  # Use a lighter model for faster responses and less rate limiting
 
@@ -52,6 +59,24 @@ RSS_FEEDS = {
 }
 
 
+def fetch_feed(url: str):
+    def raise_timeout(_signum, _frame):
+        raise TimeoutError(f"RSS request exceeded {RSS_TIMEOUT_SECONDS} seconds")
+
+    previous_handler = signal.signal(signal.SIGALRM, raise_timeout)
+    signal.setitimer(signal.ITIMER_REAL, RSS_TIMEOUT_SECONDS)
+    try:
+        response = requests.get(
+            url,
+            timeout=(RSS_TIMEOUT_SECONDS, RSS_TIMEOUT_SECONDS),
+        )
+        response.raise_for_status()
+        return feedparser.parse(response.content)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous_handler)
+
+
 def get_status(score: int) -> str:
     if score <= 10:  return "תישן טוב הלילה 😴"
     if score <= 25:  return "לך לישון, הכל בסדר"
@@ -72,7 +97,7 @@ def fetch_headlines() -> list[dict]:
     
     for i, (feed_source, feed_url) in enumerate(RSS_FEEDS.items()):
         try:
-            feed = feedparser.parse(feed_url)
+            feed = fetch_feed(feed_url)
             for entry in feed.entries[:10]:
                 title = entry.get("title", "").strip()
                 published_parsed = entry.get("published_parsed")
@@ -83,6 +108,7 @@ def fetch_headlines() -> list[dict]:
                     if pub_date < cutoff:
                         continue
                     if feed_source == "Walla":
+                        print(f"[Walla time adjusted] Original: {pub_date.isoformat()}, Adjusted: {(pub_date - timedelta(hours=1)).isoformat()}")
                         pub_date = pub_date - timedelta(hours=1)  # Walla times are GMT
 
                 if title:
@@ -93,7 +119,7 @@ def fetch_headlines() -> list[dict]:
                         "datetime": pub_date.isoformat() if published_parsed else ""
                     })
         except Exception as e:
-            print(f"[Feed error] {feed_url}: {e}")
+            print(f"[Feed error] {feed_url}: {e}", flush=True)
     return results
 
 
@@ -163,6 +189,7 @@ def llm_score_headlines(headlines: list[dict]) -> list[dict]:
 
 ענה בפורמט של רשימת מספרים מופרדים בפסיקים בלבד: 10,0,-5,7
 """
+    print(f"[LLM Scoring] Sending {len(headlines)} headlines to LLM for scoring...", flush=True)
     try:
         response = client.models.generate_content(model=LLM, contents=prompt)
         raw = response.text.strip()
@@ -222,6 +249,7 @@ def deduplicate_headlines(headlines: list[dict]) -> list[dict]:
         prompt += f"{i}. {h['text']}\n"
     prompt += "\nהחזר את מספרי הכותרות הייחודיות בלבד (למשל: 0, 2, 5), מופרדים על ידי פסיקים."
     
+    print(f"[Deduplication] Sending {len(headlines)} headlines to LLM for deduplication...", flush=True)
     try:
         response = client.models.generate_content(model=LLM, contents=prompt)
         raw = response.text.strip()
@@ -312,12 +340,19 @@ async def update_mood_data():
     save_cache(result)
 
 
+async def worker_heartbeat():
+    while True:
+        HEARTBEAT_FILE.write_text(datetime.now().isoformat())
+        await asyncio.sleep(30)
+
+
 async def main():
+    heartbeat_task = asyncio.create_task(worker_heartbeat())
     while True:
         try:
             await update_mood_data()
         except Exception as e:
-            print(f"[Worker Error] {e}")
+            print(f"[Worker Error] {e}", flush=True)
         await asyncio.sleep(UPDATE_INTERVAL)
 
 

@@ -3,3 +3,6 @@ fastapi
 uvicorn[standard]
 requests
 python-dotenv
+feedparser
+google-api-core
+google-genai
