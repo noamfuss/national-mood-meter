@@ -22,7 +22,7 @@ client = genai.Client(api_key=GEMINI_KEY) if GEMINI_KEY else None
 CACHE_FILE = Path(__file__).parent / "mood_cache.json"
 UPDATE_INTERVAL = 10 * 60  # 10 minutes
 CUTOFF_DAYS = 2  # Only consider news from the last 2 days
-LLM = "gemini-3.1-flash-lite-preview"  # Use a lighter model for faster responses and less rate limiting
+LLM = "gemini-3.5-flash-lite"  # Use a lighter model for faster responses and less rate limiting
 
 
 def load_cache() -> dict:
