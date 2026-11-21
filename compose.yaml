@@ -1,20 +1,63 @@
 services:
     backend:
-        # build: ./backend
-        image: stress-meter-backend:latest
+        container_name: national-mood-backend
+        build: ./backend
         env_file:
             - ./backend/.env
         volumes:
             - type: bind
               source: ./backend/mood_cache.json
               target: /app/mood_cache.json
-        ports:
-            - "8000:8000"
+            - type: bind
+              source: ./backend/mood_meter.db
+              target: /app/mood_meter.db
+        networks:
+          app:
+            aliases:
+              - national-mood-api
         restart: unless-stopped
+
+    worker:
+        container_name: national-mood-worker
+        build: 
+            context: ./backend
+            dockerfile: worker.dockerfile
+        command: ["python3", "worker.py"]
+        env_file:
+            - ./backend/.env
+        volumes:
+            - type: bind
+              source: ./backend/mood_cache.json
+              target: /app/mood_cache.json
+            - type: bind
+              source: ./backend/mood_meter.db
+              target: /app/mood_meter.db
+        restart: unless-stopped
+
     
     frontend:
-        # build: ./
-        image: stress-meter:latest
-        ports:
-            - "8081:80"
+        container_name: national-mood-frontend
+        build:
+          context: .
+        depends_on:
+          backend:
+            condition: service_started
+
         restart: unless-stopped
+        networks:
+          - app
+          - proxy
+        labels:
+          - traefik.enable=true
+          - traefik.docker.network=traefic_default
+          - traefik.http.routers.${APP}.entrypoints=websecure
+          - traefik.http.routers.${APP}.rule=Host(`${APP}.${DOMAIN}`) || Host(`${PUBLIC_DOMAIN}`)
+          - traefik.http.routers.${APP}.tls.certresolver=staging
+          - traefik.http.services.${APP}.loadbalancer.server.scheme=http
+          - traefik.http.routers.${APP}.tls.domains[0].main=${DOMAIN}
+          - traefik.http.routers.${APP}.tls.domains[0].sans=*.${DOMAIN}
+networks:
+  app: {}
+  proxy:
+    external: true
+    name: traefic_default
